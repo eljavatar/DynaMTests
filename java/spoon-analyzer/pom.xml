@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  DynaMTests - modulo auxiliar de analisis estatico con Spoon.
+  Contrato:
+    * Se compila con release 17 (Spoon 11.x esta compilado a bytecode 17).
+    * El JAR resultante se sombrea (shade) para ser autocontenido: no requiere classpath.
+    * El artefacto final se copia a tools/spoon/ mediante build.ps1 / build.sh.
+-->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+
+  <modelVersion>4.0.0</modelVersion>
+
+  <!-- Identidad del artefacto: independiente del root Python de DynaMTests. -->
+  <groupId>com.eljavatar.dynamtests</groupId>
+  <artifactId>spoon-analyzer</artifactId>
+  <version>1.0.0</version>
+  <packaging>jar</packaging>
+  <name>DynaMTests Spoon Analyzer</name>
+  <description>Analisis estatico tolerante a fallos (no-classpath) para la etapa 1 de DynaMTests.</description>
+
+  <properties>
+    <!-- Nivel de bytecode del PROPIO analizador (no del codigo analizado). -->
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    <!-- Spoon 11.5.0: runtime JDK 17+, admite complianceLevel de 1.4 a 25. Version pineada. -->
+    <spoon.version>11.5.0</spoon.version>
+    <!-- Jackson solo se usa para serializar el documento de analisis. -->
+    <jackson.version>2.17.2</jackson.version>
+    <slf4j.version>2.0.18</slf4j.version>
+  </properties>
+
+  <dependencies>
+    <!-- Nucleo de Spoon: parser JDT + metamodelo Java. -->
+    <dependency>
+      <groupId>fr.inria.gforge.spoon</groupId>
+      <artifactId>spoon-core</artifactId>
+      <version>${spoon.version}</version>
+    </dependency>
+
+    <!-- Serializacion JSON determinista del documento de salida. -->
+    <dependency>
+      <groupId>com.fasterxml.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+      <version>${jackson.version}</version>
+    </dependency>
+
+    <!-- Implementacion SLF4J para que Spoon no emita el aviso de "no provider". -->
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-simple</artifactId>
+      <version>${slf4j.version}</version>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <!-- Nombre estable: el wrapper Python busca spoon-analyzer-*.jar. -->
+    <finalName>spoon-analyzer-${project.version}</finalName>
+
+    <plugins>
+      <!-- Compila con release 17 para que el JAR corra en JDK 17, 21 y 25. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+        <configuration>
+          <release>${maven.compiler.release}</release>
+        </configuration>
+      </plugin>
+
+      <!-- Empaqueta todas las dependencias en un unico JAR ejecutable. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-shade-plugin</artifactId>
+        <version>3.6.0</version>
+        <executions>
+          <execution>
+            <phase>package</phase>
+            <goals>
+              <goal>shade</goal>
+            </goals>
+            <configuration>
+              <!-- Evita firmas invalidas de dependencias ya firmadas. -->
+              <filters>
+                <filter>
+                  <artifact>*:*</artifact>
+                  <excludes>
+                    <exclude>META-INF/*.SF</exclude>
+                    <exclude>META-INF/*.DSA</exclude>
+                    <exclude>META-INF/*.RSA</exclude>
+                    <exclude>module-info.class</exclude>
+                  </excludes>
+                </filter>
+              </filters>
+              <transformers>
+                <!-- Declara el punto de entrada para "java -jar". -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ManifestResourceTransformer">
+                  <mainClass>com.eljavatar.dynamtests.spoon.SpoonAnalyzerMain</mainClass>
+                </transformer>
+                <!-- Fusiona los META-INF/services de las dependencias. -->
+                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
+              </transformers>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+
+      <!-- Fuerza UTF-8 en la compilacion y en los tests. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <version>3.2.5</version>
+        <configuration>
+          <argLine>-Dfile.encoding=UTF-8</argLine>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+
+</project>

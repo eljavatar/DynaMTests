@@ -11,3 +11,10 @@ mining_results/*
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Analizador Spoon: salidas de Maven y cache local de analisis
+java/spoon-analyzer/target/
+_spoon_cache/
+.spoon_cache/
+tools/spoon/*.pending-*
+tools/spoon/*.tmp-*

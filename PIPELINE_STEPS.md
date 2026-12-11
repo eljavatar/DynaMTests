@@ -236,6 +236,28 @@ Se documenta primero la unidad de trabajo por repositorio ([`analyze_project()`]
 
 ---
 
+## 1.5) Capa auxiliar opcional: análisis estático con Spoon (v2)
+
+Etapa **opt-in** que se ejecuta, cuando `--enable_spoon` está presente, entre el clonado y el mapeo de la etapa 1. No sustituye a `ClassParser`: añade un bloque `spoon_context` a los métodos focales y casos de prueba, y deja intacto el resto del JSON.
+
+1.5.1 [`analyze_project()`](find_map_tests_cases_from_repo.py:99) construye `SpoonConfig` con [`build_spoon_config()`](find_map_tests_cases_from_repo.py:36) y llama a [`spoon_analyzer.analyze_repo_safely()`](spoon_analyzer.py:1) con `repo_path`, `repo_id` y la raíz de caché resuelta por [`resolve_spoon_cache_root()`](find_map_tests_cases_from_repo.py:47).
+
+1.5.2 `analyze_repo_safely()` nunca lanza: devuelve un `SpoonResult` con estado `ok`, `disabled`, `unavailable`, `timeout`, `error` o `schema_mismatch`.
+
+1.5.3 En estado `ok`, [`find_map_test_cases()`](find_map_tests_cases_from_repo.py:192) construye el índice con [`build_type_index()`](spoon_adapters.py:1) y lo pasa a [`parse_test_cases()`](find_map_tests_cases_from_repo.py:512) y [`parse_potential_focal_methods()`](find_map_tests_cases_from_repo.py:552), que añaden `method['spoon_context']` con invocaciones resueltas, dependencias por clase y rango de líneas del cuerpo.
+
+1.5.4 En cualquier estado distinto de `ok`, se escribe `spoon_status.txt` en el directorio de salida del repositorio y el flujo continúa con tree-sitter sin alterar la tupla de siete elementos.
+
+1.5.5 Con `--spoon_mode verify` no se enriquece el JSON: se escribe `spoon_validation.json` con las discrepancias entre árboles.
+
+1.5.6 Con `--spoon_resolve_overloads` (desactivado por defecto), [`match_test_cases()`](find_map_tests_cases_from_repo.py:581) usa [`resolve_overload()`](spoon_adapters.py:1) para desempatar sobrecargas por aridad y tipo; activarlo exige retirar la `xfail` U-MAP-07 del plan de pruebas.
+
+1.5.7 La caché es por `repo_id` + huella del contenido (`git_head`, `content_hash` o `metadata_hash`) y se publica de forma atómica; `--spoon_cache_dir none` la deshabilita.
+
+1.5.8 El contrato completo del documento, la matriz de compatibilidad JDK/`complianceLevel` y las recetas operativas están en [`docs/_sections/05_spoon_layer.md`](docs/_sections/05_spoon_layer.md:1).
+
+---
+
 ## 2) Script clean_duplicates_and_build_dataset.py : recorre los JSON de minería, agrupa los pares `test_case`-`focal_method` en un conjunto global de deduplicación, excluye los repositorios de Defects4J y copia los JSON supervivientes a `dataset/{split}/{repo_id}/`.
 
 ### 2.1 Configuración de módulo y dependencias

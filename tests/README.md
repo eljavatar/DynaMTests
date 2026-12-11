@@ -5,12 +5,19 @@ Hermetic `pytest` suite for the DynaMTests pipeline (stages 1–7 of
 [`tests/TEST_PLAN.md`](tests/TEST_PLAN.md:1); this file explains how to install,
 run and extend it.
 
-Current baseline (Python 3.9.13, `pytest` 8.4.2, `tree-sitter` 0.23.2):
+Current baseline (Python 3.9.13, `pytest` 8.4.2, `tree-sitter` 0.23.2, **no**
+JDK/Maven on this machine):
 
 ```text
 python -m pytest tests -q -p no:warnings
-73 passed, 5 xfailed
+101 passed, 11 skipped, 5 xfailed
 ```
+
+The 11 skips are the `requires_java` block of the Spoon layer (10 `I-SPN` plus
+`E-04`): they run once `java/spoon-analyzer/build.ps1` has produced
+`tools/spoon/spoon-analyzer-1.0.0-shaded.jar` on a machine with JDK 17+.
+The `73 passed, 5 xfailed` pre-v2 baseline is still fully covered; the layer is
+opt-in and adds 28 tests that never need a JVM (`U-SPN-*`, `U-SPA-*`, `E-05`).
 
 ---
 
@@ -98,6 +105,7 @@ section below.
 | `integration` | two or more production stages over a real temporary tree | module level in `tests/integration/*.py` |
 | `e2e` | full mini-pipeline: mining → dedup → corpus → CSV | [`tests/e2e/test_mini_pipeline.py`](tests/e2e/test_mini_pipeline.py:1) |
 | `slow` | expected to take more than one second; **excluded by default** | none today — do not use it for the e2e block unless the runtime really justifies it |
+| `requires_java` | needs the `spoon-analyzer` jar and JDK 17+; **skipped** when absent | `tests/integration/test_spoon_analysis.py` and `tests/e2e/test_spoon_pipeline.py` |
 | `xfail_spoon` | desired behaviour *after* the Spoon migration; today it must keep failing (`strict=True` is stacked separately) | [`tests/regression/test_spoon_desired.py`](tests/regression/test_spoon_desired.py:1) and the mirrored unit tests |
 | `regression` | locks a deliberately imperfect *current* behaviour | `tests/regression/test_known_bugs.py` and single unit tests |
 
@@ -315,3 +323,24 @@ artefacts:
 | `AssertionError: Network access is forbidden …` | a test tried to reach the network or clone a repository — that is the guard working as intended. |
 | The e2e block is skipped | the default selection is `-m "not slow"`; the e2e tests are **not** marked `slow`, so this points at an earlier error (check `-m e2e -v`). |
 | `xfailed` becomes `failed` | a strict xfail started passing: production behaviour changed. Update `TEST_PLAN.md` and the test (or delete the `xfail_spoon` block) in the same commit. |
+| The `requires_java` block is skipped | build the analyzer (`java/spoon-analyzer/build.ps1`) and install JDK 17+; the skip reason says which one is missing. |
+| `--spoon_*` flags are rejected by `argparse` | the module was loaded from an old copy; the flags live in [`find_map_tests_cases_from_repo.parse_args()`](find_map_tests_cases_from_repo.py:798). |
+
+---
+
+## 10) Spoon layer (v2, task 1)
+
+| Goal | Command |
+|---|---|
+| Pure unit block (no JVM) | `python -m pytest tests/unit/test_spoon_analyzer.py tests/unit/test_spoon_adapters.py -q` |
+| Integration block (needs jar + JDK 17+) | `python -m pytest -m requires_java -q` |
+| Contract of the JSON document | `python -m pytest tests/integration/test_spoon_analysis.py::test_i_spn_01_document_contract_for_the_fixture_project -q` |
+| Regenerate the golden | `python tools/spoon/regenerate_golden.py` |
+
+Fixtures added to [`tests/conftest.py`](tests/conftest.py:1): `java_runtime`,
+`spoon_jar`, `spoon_config`, `spoon_document_fixture`, `spoon_golden` and
+`spoon_disabled_config`. The document builders used by the unit block live in
+[`tests/helpers/spoon_helpers.py`](tests/helpers/spoon_helpers.py:1).
+
+Contract and compatibility matrix:
+[`docs/_sections/05_spoon_layer.md`](docs/_sections/05_spoon_layer.md:1).

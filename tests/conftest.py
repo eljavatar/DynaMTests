@@ -557,3 +557,83 @@ def match_inputs_real(
 def tmp_log() -> io.StringIO:
     """In-memory replacement for the ``log`` file handle of ``match_test_cases``."""
     return io.StringIO()
+
+
+# ---------------------------------------------------------------------------
+# Spoon layer (Tarea 1 of DynaMTests v2)
+# ---------------------------------------------------------------------------
+@pytest.fixture(scope="session")
+def java_runtime() -> str:
+    """Path of a JDK 17+ executable; tests are skipped when it is not available.
+
+    Spoon 11.x is compiled to Java 17 bytecode, so the runtime (not the analysed
+    source level) is what this fixture checks.
+    """
+    import shutil
+
+    from spoon_analyzer import java_feature_version
+
+    binary = shutil.which("java")
+    if not binary:
+        pytest.skip("java not found on PATH; Spoon integration tests need JDK 17+")
+    feature = java_feature_version(binary)
+    if feature is None or feature < 17:
+        pytest.skip(f"JDK 17+ required for Spoon, found {feature}")
+    return binary
+
+
+@pytest.fixture(scope="session")
+def spoon_jar(repo_root: Path) -> Path:
+    """Path of the shaded ``spoon-analyzer`` jar, or skip when it was not built."""
+    from spoon_analyzer import SpoonConfig, resolve_jar
+
+    jar = resolve_jar(SpoonConfig(enabled=True), repo_root)
+    if jar is None:
+        pytest.skip("spoon-analyzer jar not built (run java/spoon-analyzer/build.ps1)")
+    return jar
+
+
+@pytest.fixture(scope="session")
+def spoon_config(spoon_jar: Path, java_runtime: str):
+    """Enabled ``SpoonConfig`` pointing at the local jar and JDK."""
+    from spoon_analyzer import SpoonConfig
+
+    return SpoonConfig(
+        enabled=True,
+        jar_path=str(spoon_jar),
+        java_bin=java_runtime,
+        timeout_s=900,
+        cache_dir=None,
+    )
+
+
+@pytest.fixture(scope="session")
+def spoon_document_fixture(java_classes_root: Path, spoon_config):
+    """Real Spoon document for ``tests/fixtures/java/sample_java_repo``.
+
+    The jar runs once per session against the fixture project (never a cloned
+    repository and never a ``.rooignore``d path).
+    """
+    from spoon_analyzer import analyze_repo_safely
+
+    result = analyze_repo_safely(java_classes_root, "fixture", None, spoon_config)
+    if not result.ok:
+        pytest.skip(f"Spoon analysis unavailable: {result.status} ({result.error_detail})")
+    return result.data
+
+
+@pytest.fixture(scope="session")
+def spoon_golden(repo_root: Path) -> Dict[str, Any]:
+    """Reviewed golden document, or skip when it has not been regenerated yet."""
+    path = repo_root / "tests" / "fixtures" / "spoon" / "golden" / "sample_java_repo.json"
+    if not path.is_file():
+        pytest.skip("golden Spoon document missing (see tests/fixtures/spoon/golden/README.md)")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def spoon_disabled_config():
+    """Disabled configuration: proves the layer is opt-in."""
+    from spoon_analyzer import SpoonConfig
+
+    return SpoonConfig(enabled=False)

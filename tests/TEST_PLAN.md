@@ -239,7 +239,59 @@ Estos tres literales se derivan de las plantillas y del orden exacto de argument
 | E-02 | e2e | aislamiento | [`clone_repo()`](find_map_tests_cases_from_repo.py:82) y `pandas` network | `no_network` (autouse) | — | `git.Repo.clone_from` parcheado para lanzar `AssertionError`; `socket.socket.connect` parcheado para lanzar; ningún test intenta red. Si se ejecuta sin `no_network`, el test falla explícitamente | normal |
 | E-03 | e2e | invariantes del corpus | [`export_corpus_raw()`](build_corpus.py:275) | salida de E-01 | — | los 6 archivos `raw/train/*.txt` tienen exactamente el mismo número de líneas; `n_lineas == n_json_corpus == n_filas_csv`; para cada índice, `json_corpus` contiene exactamente los mismos valores que la línea correspondiente (no hay desalineación) | regresión |
 
-**Totales:** 61 unitarios + 6 de integración + 3 e2e = **70 IDs** (de los cuales 3 son `xfail_spoon` estrictos —U-MAP-07, U-DUP-04, U-CLI-02— y 8 están marcados `regression` como bloqueo de comportamiento actual imperfecto).
+### B.12 Capa Spoon (v2, Tarea 1)
+
+Marcador `requires_java` en los IDs que ejecutan el JAR real; sin JDK 17+ o sin JAR
+se reportan como `skipped`, nunca como error de colección.
+
+| ID | Nivel | Objetivo | Función | Entrada | Aserción exacta | Tipo |
+|---|---|---|---|---|---|---|
+| U-SPN-01 | unit | [`spoon_analyzer.resolve_jar()`](spoon_analyzer.py:1) | precedencia flag → `$DYNAMTESTS_SPOON_JAR` → `tools/spoon` | tres JAR en `tmp_path` | el flag gana; sin flag se elige la versión más alta; un flag inexistente devuelve `None` | normal |
+| U-SPN-02 | unit | [`is_available()`](spoon_analyzer.py:1) | sin JAR no se lanza subproceso | spy de `subprocess.run`/`Popen` | `False` y cero llamadas; `SpoonResult.status == "unavailable"` | borde |
+| U-SPN-03 | unit | [`run_spoon()`](spoon_analyzer.py:1) / [`analyze_repo_safely()`](spoon_analyzer.py:1) | timeout | `Popen` falso que lanza `TimeoutExpired` | `SpoonTimeoutError` y proceso marcado como matado; el estado de alto nivel es `timeout` | borde |
+| U-SPN-04 | unit | idem | exit code ≠ 0 | `SpoonExecutionError(6, "boom")` | `status == "error"`, `exit_code == 6`, stderr presente | borde |
+| U-SPN-05 | unit | idem | JSON truncado / esquema `2.0.0` | salida inválida | `error` con `JSONDecodeError`; `schema_mismatch` con la versión en el detalle | borde |
+| U-SPN-06 | unit | caché | hit | dos llamadas, mismo `repo_id` y contenido | una sola ejecución; `cached is True` la segunda; datos idénticos | normal |
+| U-SPN-07 | unit | caché | invalidación | un byte cambiado en un `.java` | `fingerprint` distinto, `content_hash`, segunda ejecución | normal |
+| U-SPN-08 | unit | [`SpoonCache.write()`](spoon_analyzer.py:1) | atomicidad | `os.replace` parcheado para fallar | `status == "error"`, sin documento final y sin `*.tmp-*` | borde |
+| U-SPN-09 | unit | [`analyze_repo_safely()`](spoon_analyzer.py:1) | modo `disabled` | `SpoonConfig(enabled=False)` | `disabled`, cero subprocesos y cero directorios de caché | normal |
+| U-SPN-10 | unit | [`compute_repo_fingerprint()`](spoon_analyzer.py:1) | clon con `.git` | `git rev-parse` simulado | `strategy == "git_head"`, valor estable | normal |
+| U-SPN-11 | unit | idem | repositorio sin git | dos `.java` | `content_hash`; cambiar un archivo cambia el valor | normal |
+| U-SPN-12 | unit | [`run_spoon()`](spoon_analyzer.py:1) | contrato del subproceso | `Popen` grabador | `args` es lista, sin `shell`, `cwd` del repo, `encoding="utf-8"` | regresión |
+| U-SPA-01 | unit | [`to_class_parser_metadata()`](spoon_adapters.py:1) | paridad de esquema | `FocalContext` | `set(metadata) == CLASS_METADATA_KEYS` | normal |
+| U-SPA-02 | unit | idem | herencia textual | tipo con y sin supertipo | `"extends Parent"`, `"implements IAction, Clonable"`, `""` | normal |
+| U-SPA-03 | unit | idem | `class_signature` | `FocalContext` | literal de U-AST-02 | normal |
+| U-SPA-04 | unit | idem | campos | `FocalContext` | `(var_name, type, modifier)` de U-AST-03 y 6 claves por campo | normal |
+| U-SPA-05 | unit | idem | `parameters` | `doSomething` | `nombre(tipos)` con los 5 tipos literales | normal |
+| U-SPA-06 | unit | idem | `full_signature_parameters` | `doSomething` / constructor | tipos sin nombres; constructor sin retorno | normal |
+| U-SPA-07 | unit | [`merge_focal_context()`](spoon_adapters.py:1) | merge aditivo | método + contexto | entrada intacta; `spoon_context` añadido; claves previas iguales | normal |
+| U-SPA-08 | unit | [`build_spoon_context()`](spoon_adapters.py:1) | invocación no resuelta | `missingMethod` | sin `declaring_type`, `confidence != EXACT`, `summary.unresolved == 1` | borde |
+| U-SPA-09 | unit | [`group_dependencies_by_class()`](spoon_adapters.py:1) | agrupación | 3 invocaciones | solo `PROJECT`/`EXTERNAL`, agrupadas por tipo declarante | normal |
+| U-SPA-10 | unit | [`resolve_overload()`](spoon_adapters.py:1) | aridad y tipo | `compute(long)` | devuelve el candidato `long`; también resuelve wrapper `int`/`Integer` | normal |
+| U-SPA-11 | unit | idem | ambigüedad | dos candidatos `unknownType` | `None` (no adivina) | borde |
+| U-SPA-12 | unit | traducción y serialización | determinismo | mismo documento | dos traducciones iguales; `json.dumps` estable; `validate_document` | regresión |
+| U-SPA-13 | unit | [`build_spoon_context()`](spoon_adapters.py:1) | contrato del cuerpo + `compare_types()` | `doSomething` | líneas, SHA-1, tipo declarante y comparación de métodos | normal |
+| I-SPN-01 | integration | JAR real | documento del fixture | `sample_java_repo` | esquema, invariantes §3, 10 archivos, `FocalContext` con 2 constructores; golden por conjuntos si existe | normal |
+| I-SPN-02 | integration | JAR real | anidamiento | `inheritance_project` | `Nested` (estática, no inner) e `Inner`; 3 tipos en `Holder.java` | normal |
+| I-SPN-03 | integration | JAR real | herencia del proyecto | `inheritance_project` | `Derived.superclass` resuelto; `Base.subtypes_in_project`; índice coherente | normal |
+| I-SPN-04 | integration | JAR real | import inexistente | copia + `ImportsMissing.java` | `parse_status == OK`, `types_unresolved > 0` | borde |
+| I-SPN-05 | integration | JAR real | archivo corrupto | `BrokenClass.java` | `SYNTAX_ERROR_DROPPED`/`NOT_IN_MODEL`, diagnóstico propio, resto analizado | borde |
+| I-SPN-06 | integration | JAR real | cascada de compliance | `compat_project` (`pom` 8 + `record`) | `attempts[0] == FAILED` con nivel 8, efectivo > 8, 0 descartes | normal |
+| I-SPN-07 | integration | etapa 1 | enrich no rompe esquema | `SpoonResult(ok)` + fixture | 7-tupla base, 4 JSON, mismas 5 claves, `spoon_context` presente | normal |
+| I-SPN-08 | integration | etapa 1 | equivalencia byte a byte | dos ejecuciones | tras quitar `spoon_context`, los JSON son idénticos | regresión |
+| I-SPN-09 | integration | etapa 1 | degradación por timeout | `SpoonResult(timeout)` | 7-tupla base, `Spoon: status=timeout`, `spoon_status.txt` | regresión |
+| I-SPN-10 | integration | etapa 1 | degradación sin JAR | `SpoonResult(unavailable)` | 7-tupla base, aviso único, `spoon_status.txt` | regresión |
+| I-SPN-11 | integration | JAR real | caché extremo a extremo | dos análisis con caché | segundo `cached is True` y documento idéntico | normal |
+| I-SPN-12 | integration | etapa 1 | modo `verify` | `spoon_mode="verify"` | `spoon_validation.json`; JSON de minería idéntico a `off` | normal |
+| E-04 | e2e | JAR real | contrato del pipeline | documento real | 7-tupla base, 5 claves, única diferencia `spoon_context` | normal |
+| E-05 | e2e | sin JDK | capa desactivada | `spoon=None` vs `disabled` | archivos byte-idénticos | regresión |
+
+**Totales:** 61 unitarios + 6 de integración + 3 e2e = **70 IDs** originales, más
+**25 unitarios nuevos** (`U-SPN-01..12`, `U-SPA-01..13`), **12 de integración**
+(`I-SPN-01..12`) y **2 e2e** (`E-04`, `E-05`) de la capa Spoon = **109 IDs**
+(de los cuales 3 son `xfail_spoon` estrictos —U-MAP-07, U-DUP-04, U-CLI-02— y 8
+están marcados `regression` como bloqueo de comportamiento actual imperfecto).
+Los IDs con `requires_java` se saltan sin JDK 17+ o sin JAR.
 
 ---
 

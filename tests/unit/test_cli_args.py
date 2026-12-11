@@ -52,7 +52,27 @@ BUILD_CORPUS_ARG_KEYS = {
 
 #: Keys returned by
 #: [`find_map_tests_cases_from_repo.parse_args()`](find_map_tests_cases_from_repo.py:798).
-FIND_MAP_ARG_KEYS = {"output", "output_empty", "repo_id", "repo_url", "repos_file", "tmp"}
+#:
+#: The ``spoon_*`` keys belong to the optional Spoon layer added by Tarea 1 of
+#: DynaMTests v2. They are part of the stage-1 CLI contract even when the layer is
+#: disabled, which is the default (``--enable_spoon`` is a store-true flag), so the
+#: pipeline keeps behaving exactly as before unless the flag is passed.
+FIND_MAP_ARG_KEYS = {
+    "output",
+    "output_empty",
+    "repo_id",
+    "repo_url",
+    "repos_file",
+    "tmp",
+    "enable_spoon",
+    "spoon_mode",
+    "spoon_jar",
+    "spoon_java",
+    "spoon_timeout",
+    "spoon_compliance",
+    "spoon_cache_dir",
+    "spoon_resolve_overloads",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -101,3 +121,13 @@ def test_u_cli_04_find_map_defaults(monkeypatch, fm_repo_module):
     assert args["repo_url"] == "https://github.com/google/gson"
     assert args["repo_id"] == "32538871"
     assert args["repos_file"] is None
+
+    # Spoon is opt-in: with no flags the pipeline is byte-for-byte the old one.
+    assert args["enable_spoon"] is False
+    assert args["spoon_mode"] == "enrich"
+    assert args["spoon_jar"] is None
+    assert args["spoon_java"] is None
+    assert args["spoon_compliance"] == "auto"
+    assert args["spoon_cache_dir"] is None
+    assert args["spoon_resolve_overloads"] is False
+    assert args["spoon_timeout"] > 0

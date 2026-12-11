@@ -19,6 +19,8 @@ from ClassParser import ClassParser
 from DependencyClassParser import DependencyClassParser
 import textwrap
 from dependency_parser_utils import DependencyParserUtils
+import spoon_adapters
+import spoon_analyzer
 import git
 from git import RemoteProgress, Repo
 from command_runner.elevate import is_admin, elevate
@@ -31,6 +33,133 @@ DIR_SCRIPT = os.path.dirname(PATH_SCRIPT)
 #export GITHUB_TOKEN=token
 GITHUB_USER = os.environ['GITHUB_USER']
 GITHUB_TOKEN = os.environ['GITHUB_TOKEN']
+
+# ---------------------------------------------------------------------------
+# Integracion opcional con el analizador Spoon (capa auxiliar de la etapa 1)
+# ---------------------------------------------------------------------------
+DEFAULT_SPOON_TIMEOUT = spoon_analyzer.DEFAULT_TIMEOUT_S
+
+
+def build_spoon_config(options: dict) -> spoon_analyzer.SpoonConfig:
+    """Construye la configuracion del cliente Spoon a partir de los flags de CLI."""
+    return spoon_analyzer.SpoonConfig(
+        enabled=bool(options.get('enable_spoon')),
+        mode=str(options.get('spoon_mode') or 'enrich'),
+        jar_path=options.get('spoon_jar'),
+        java_bin=options.get('spoon_java'),
+        timeout_s=int(options.get('spoon_timeout') or DEFAULT_SPOON_TIMEOUT),
+        compliance=str(options.get('spoon_compliance') or 'auto'),
+        cache_dir=options.get('spoon_cache_dir'),
+    )
+
+
+def resolve_spoon_cache_root(options: dict, output: str):
+    """Resuelve la raiz de cache; 'none' la deshabilita y sin flag se usa la del split."""
+    raw = options.get('spoon_cache_dir')
+    if raw is not None and str(raw).strip().lower() in ('none', 'off', 'disabled'):
+        return None
+    if raw:
+        return str(raw)
+    # Por defecto la cache vive junto al split de salida, no dentro del clon temporal.
+    default_root = os.path.dirname(os.path.abspath(output))
+    resolved = spoon_analyzer.resolve_cache_dir(build_spoon_config(options), default_root=default_root)
+    return str(resolved) if resolved is not None else None
+
+
+def _context_from(index, file_entry: dict, type_entry: dict, spoon_method: dict):
+    """Construye el bloque spoon_context enriquecido con el archivo del tipo."""
+    enriched = dict(type_entry)
+    enriched['_file'] = file_entry.get('path')
+    enriched['_package'] = file_entry.get('package') or ''
+    return spoon_adapters.build_spoon_context(index, enriched, spoon_method)
+
+
+def _spoon_context_for_method(index, focal_file: str, method: dict):
+    """Localiza el metodo de Spoon equivalente y devuelve su bloque de contexto.
+
+    Primero exige coincidencia de nombre y tipos de parametro; si Spoon y
+    tree-sitter no coinciden textualmente en los tipos, acepta el nombre solo
+    cuando es inequivoco dentro de los archivos candidatos.
+    """
+    relative = str(focal_file).replace('\\', '/')
+    file_entries = [
+        entry for path, entry in index.by_file.items()
+        if relative.endswith(path) or path.endswith(relative)
+    ]
+    if not file_entries:
+        file_entries = list(index.by_file.values())
+
+    name_matches = []
+    for file_entry in file_entries:
+        for type_entry in file_entry.get('types') or []:
+            for spoon_method in type_entry.get('methods') or []:
+                if spoon_method.get('name') != method.get('method_name'):
+                    continue
+                if (list(spoon_method.get('parameter_types') or [])
+                        == list(method.get('parameters_list') or [])):
+                    return _context_from(index, file_entry, type_entry, spoon_method)
+                name_matches.append((file_entry, type_entry, spoon_method))
+    if len(name_matches) == 1:
+        return _context_from(index, *name_matches[0])
+    return None
+
+
+def _resolve_overload_index(test_case: dict, focal_methods: list, focal_class_name: str):
+    """Indice de la sobrecarga compatible con la invocacion unica registrada por Spoon."""
+    context = test_case.get('spoon_context') or {}
+    invoked = None
+    for invocation in context.get('invocations') or []:
+        declaring = str(invocation.get('declaring_type') or '')
+        if declaring.split('.')[-1] != focal_class_name:
+            continue
+        signature = invocation.get('resolved_signature')
+        if not signature:
+            continue
+        if invoked is not None:
+            # Mas de una invocacion sobre la clase focal: ambiguedad, no se resuelve.
+            return None
+        invoked = signature
+
+    if not invoked:
+        return None
+    resolved = spoon_adapters.resolve_overload(focal_methods, invoked)
+    if resolved is None:
+        return None
+    for position, candidate in enumerate(focal_methods):
+        if candidate is resolved:
+            return position
+    return None
+
+
+def _write_spoon_status(output_dir: str, result) -> None:
+    """Deja constancia del estado de Spoon junto a los artefactos del repositorio."""
+    try:
+        path = os.path.join(output_dir, 'spoon_status.txt')
+        with open(path, 'w', encoding='utf-8') as status_file:
+            status_file.write(spoon_analyzer.status_summary(result) + '\n')
+            if result.error_detail:
+                status_file.write(result.error_detail + '\n')
+    except OSError:
+        pass
+
+
+def _export_spoon_validation(output_dir: str, mtc_list: list, index) -> None:
+    """Escribe las discrepancias tree-sitter vs Spoon (modo verify) en un archivo aparte."""
+    try:
+        comparisons = {}
+        for mapped_list in mtc_list:
+            for mapped in mapped_list:
+                focal_class = mapped.get('focal_class') or {}
+                name = focal_class.get('class_name')
+                if not name or name in comparisons:
+                    continue
+                comparisons[name] = spoon_adapters.compare_types(index, focal_class)
+        path = os.path.join(output_dir, 'spoon_validation.json')
+        with open(path, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps({'schema_version': '1.0.0', 'comparisons': list(comparisons.values())}))
+    except Exception:
+        # El modo verify es diagnostico: nunca debe romper el minado.
+        pass
 
 
 def retry(wait, retries=3, reraise=True):
@@ -96,7 +225,7 @@ def copy_error_files(path_by_type_error, repo_id, output_empty, dataset_out, fil
         shutil.copy(os.path.join(dataset_out, file), dir_empty_by_type_error)
 
 
-def analyze_project(repository: dict, tmp: str, output: str, output_empty: str):
+def analyze_project(repository: dict, tmp: str, output: str, output_empty: str, spoon_options: dict = None):
     """
     Analyze a single project
     """
@@ -142,10 +271,23 @@ def analyze_project(repository: dict, tmp: str, output: str, output_empty: str):
             time.sleep(3)
     
 
+    # Spoon (opcional): se ejecuta una vez por repositorio y nunca aborta el minado.
+    spoon_result = None
+    spoon_resolve_overloads = bool(spoon_options and spoon_options.get('spoon_resolve_overloads'))
+    if spoon_options and spoon_options.get('enable_spoon'):
+        spoon_config = build_spoon_config(spoon_options)
+        spoon_result = spoon_analyzer.analyze_repo_safely(
+            repo_path, repo_id, resolve_spoon_cache_root(spoon_options, output), spoon_config
+        )
+        print(f"  {spoon_analyzer.status_summary(spoon_result)}")
+
     #Run analysis
     language = 'java'
     print(f"Extracting and mapping tests from repo {repo_id} ({repo_git})...")
-    tot_mtc = find_map_test_cases(repo_path, language, dataset_out, repo, error_cloning)
+    tot_mtc = find_map_test_cases(
+        repo_path, language, dataset_out, repo, error_cloning,
+        spoon=spoon_result, spoon_resolve_overloads=spoon_resolve_overloads
+    )
     (tot_tclass, tot_tc, tot_tclass_fclass, tot_mtc, repo_exists, repo_has_test_files, error_finding_java_files) = tot_mtc
 
 
@@ -189,7 +331,7 @@ def analyze_project(repository: dict, tmp: str, output: str, output_empty: str):
     print()
 
 
-def find_map_test_cases(root, language, output, repo, error_cloning):
+def find_map_test_cases(root, language, output, repo, error_cloning, *, spoon=None, spoon_resolve_overloads=False):
     """
     Finds test cases using @Test annotation
     Maps Test Classes -> Focal Class
@@ -200,6 +342,19 @@ def find_map_test_cases(root, language, output, repo, error_cloning):
     log = open(log_path, "w", encoding="utf-8")
     log.write(f"REPOSITORY {str(repo['repo_id'])} ({str(repo['url'])})" + '\n')
     log.write("==================================================" + '\n')
+
+    # Indice de Spoon: se construye una vez y se reutiliza en todo el repositorio.
+    spoon_index = None
+    spoon_enrich = None
+    if spoon is not None:
+        log.write(spoon_analyzer.status_summary(spoon) + '\n')
+        log.flush()
+        if spoon.ok and spoon.data is not None:
+            spoon_index = spoon_adapters.build_type_index(spoon.data)
+            if spoon.mode != 'verify':
+                spoon_enrich = spoon_index
+        else:
+            _write_spoon_status(output, spoon)
 
     repo_exists: bool = True
     repo_has_test_files: bool = True
@@ -342,8 +497,11 @@ def find_map_test_cases(root, language, output, repo, error_cloning):
 
         #if index == 0:
         try:
-            test_cases = parse_test_cases(parser, test_class)
-            focal_methods = parse_potential_focal_methods(parser, dependency_parser, parserutils, focal_class, focal_files)
+            test_cases = parse_test_cases(parser, test_class, spoon_index=spoon_enrich)
+            focal_methods = parse_potential_focal_methods(
+                parser, dependency_parser, parserutils, focal_class, focal_files,
+                spoon_index=spoon_enrich
+            )
             tot_tc += len(test_cases)
             #print("\n\n")
             #print(focal_methods)
@@ -353,7 +511,10 @@ def find_map_test_cases(root, language, output, repo, error_cloning):
             #print(test_cases)
             #print("\n\n")
 
-            mtc = match_test_cases(parserutils, test_class, focal_class, test_cases, focal_methods, log)
+            mtc = match_test_cases(
+                parserutils, test_class, focal_class, test_cases, focal_methods, log,
+                spoon_context=spoon_enrich, resolve_overloads=spoon_resolve_overloads
+            )
             #print("\n\n")
             #print(mtc)
             #print("\n\n")
@@ -387,6 +548,10 @@ def find_map_test_cases(root, language, output, repo, error_cloning):
     #Export Mapped Test Cases
     if len(mtc_list) > 0:
         export_mtc(repo, mtc_list, output)
+
+    # Validacion opcional tree-sitter vs Spoon (modo verify): archivo aparte.
+    if spoon is not None and getattr(spoon, 'mode', None) == 'verify' and spoon_index is not None:
+        _export_spoon_validation(output, mtc_list, spoon_index)
     
     #Print Stats
     log.write("\n=============== SUMMARY ===============" + '\n')
@@ -509,7 +674,7 @@ def test_extract_dependencies(parser: ClassParser, dependency_parser: Dependency
 
 
 
-def parse_test_cases(parser: ClassParser, test_file: str):
+def parse_test_cases(parser: ClassParser, test_file: str, *, spoon_index=None):
     """
     Parse source file and extracts test cases
     """
@@ -528,6 +693,12 @@ def parse_test_cases(parser: ClassParser, test_file: str):
 
                 test_case_class['file'] = test_file
                 method['class'] = test_case_class
+
+                # Contexto de Spoon (aditivo): no altera ninguna clave existente.
+                if spoon_index is not None:
+                    context = _spoon_context_for_method(spoon_index, test_file, method)
+                    if context is not None:
+                        method['spoon_context'] = context
 
                 method.pop('use_some_field')
                 method.pop('var_declars')
@@ -549,7 +720,7 @@ def parse_test_cases(parser: ClassParser, test_file: str):
     return test_cases
 
 
-def parse_potential_focal_methods(parser: ClassParser, dependency_parser: DependencyClassParser, parserutils: DependencyParserUtils, focal_file: str, all_focal_java_files):
+def parse_potential_focal_methods(parser: ClassParser, dependency_parser: DependencyClassParser, parserutils: DependencyParserUtils, focal_file: str, all_focal_java_files, *, spoon_index=None):
     """
     Parse source file and extracts potential focal methods (non test cases)
     """
@@ -573,12 +744,18 @@ def parse_potential_focal_methods(parser: ClassParser, dependency_parser: Depend
                 focal_class['file'] = focal_file
                 method['class'] = focal_class
 
+                # Contexto de Spoon (aditivo): invocaciones resueltas y jerarquia.
+                if spoon_index is not None:
+                    context = _spoon_context_for_method(spoon_index, focal_file, method)
+                    if context is not None:
+                        method['spoon_context'] = context
+
                 potential_focal_methods.append(method)
 
     return potential_focal_methods
 
 
-def match_test_cases(parserutils: DependencyParserUtils, test_class, focal_class, test_cases, focal_methods, log):
+def match_test_cases(parserutils: DependencyParserUtils, test_class, focal_class, test_cases, focal_methods, log, *, spoon_context=None, resolve_overloads=False):
     """
     Map Test Case -> Focal Method
     It relies on two heuristics:
@@ -612,6 +789,11 @@ def match_test_cases(parserutils: DependencyParserUtils, test_class, focal_class
         if test_case_name_norm in focal_methods_names_norm:
             #Name Matching
             index = focal_methods_names_norm.index(test_case_name_norm)
+            # Resolucion por paridad/tipo: solo si se activo explicitamente y hay contexto.
+            if resolve_overloads and spoon_context is not None:
+                resolved_index = _resolve_overload_index(test_case, focal_methods, focal_class_name)
+                if resolved_index is not None:
+                    index = resolved_index
             focal_method = focal_methods[index]
 
             test_case.pop('method_dependencies_by_class')
@@ -742,7 +924,7 @@ def get_repos_not_exists():
     return repos_fix
 
 
-def analyze_repositories(repositories: list[dict], tmp: str, output: str, output_empty: str):
+def analyze_repositories(repositories: list[dict], tmp: str, output: str, output_empty: str, spoon_options: dict = None):
     """
     Analyze a list of repositories
     """
@@ -781,7 +963,7 @@ def analyze_repositories(repositories: list[dict], tmp: str, output: str, output
     with Pool(num_cpus) as pool:
         with tqdm(total=len(repos), leave=True, desc="Analyzing projects") as pbar:
             # Crea una lista de argumentos para cada llamada a analyze_project
-            args_list = [(repo, tmp, output, output_empty) for repo in repos]
+            args_list = [(repo, tmp, output, output_empty, spoon_options) for repo in repos]
             #pool.map(analyze_project_wrapper, args_list)
             for _ in pool.imap_unordered(analyze_project_wrapper, args_list):
                 pbar.update()
@@ -845,6 +1027,54 @@ def parse_args():
         help="Path to the empty outputs folder",
     )
 
+    # --- Integracion opcional con Spoon (capa auxiliar, desactivada por defecto) ---
+    parser.add_argument(
+        "--enable_spoon",
+        action="store_true",
+        help="Enable the optional Spoon static-analysis layer (default: disabled)",
+    )
+    parser.add_argument(
+        "--spoon_mode",
+        choices=["enrich", "verify"],
+        default="enrich",
+        help="enrich: attach spoon_context to focal methods; verify: write spoon_validation.json",
+    )
+    parser.add_argument(
+        "--spoon_jar",
+        type=str,
+        default=None,
+        help="Path to spoon-analyzer jar (default: $DYNAMTESTS_SPOON_JAR or tools/spoon/)",
+    )
+    parser.add_argument(
+        "--spoon_java",
+        type=str,
+        default=None,
+        help="Java executable for the analyzer (default: $JAVA_HOME/bin/java or 'java')",
+    )
+    parser.add_argument(
+        "--spoon_timeout",
+        type=int,
+        default=DEFAULT_SPOON_TIMEOUT,
+        help="Analyzer timeout in seconds",
+    )
+    parser.add_argument(
+        "--spoon_compliance",
+        type=str,
+        default="auto",
+        help="Language level: auto | max | <int>",
+    )
+    parser.add_argument(
+        "--spoon_cache_dir",
+        type=str,
+        default=None,
+        help="Spoon cache root ('none' disables caching)",
+    )
+    parser.add_argument(
+        "--spoon_resolve_overloads",
+        action="store_true",
+        help="Use Spoon arity/type information to resolve overloaded focal methods",
+    )
+
     return vars(parser.parse_args())
 
 def main():
@@ -856,17 +1086,29 @@ def main():
     output = args['output']
     output_empty = args['output_empty']
 
+    # Subconjunto de flags que viaja a cada worker del pool.
+    spoon_options = {
+        'enable_spoon': args['enable_spoon'],
+        'spoon_mode': args['spoon_mode'],
+        'spoon_jar': args['spoon_jar'],
+        'spoon_java': args['spoon_java'],
+        'spoon_timeout': args['spoon_timeout'],
+        'spoon_compliance': args['spoon_compliance'],
+        'spoon_cache_dir': args['spoon_cache_dir'],
+        'spoon_resolve_overloads': args['spoon_resolve_overloads'],
+    }
+
     if repos_file is not None:
         data = []
         with open(repos_file) as f:
             data = json.load(f)
-        analyze_repositories(data, tmp, output, output_empty)
+        analyze_repositories(data, tmp, output, output_empty, spoon_options)
     else:
         repo = {
             'repo_id': repo_id,
             'url': repo_git
         }
-        analyze_project(repo, tmp, output, output_empty)
+        analyze_project(repo, tmp, output, output_empty, spoon_options)
 
     
 if __name__ == '__main__':

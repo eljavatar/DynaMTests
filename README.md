@@ -318,6 +318,37 @@ python convert_json_corpus_to_csv_input.py \
 ```
 
 
+## Optional Spoon static-analysis layer (v2, task 1)
+
+Stage 1 can optionally be complemented with [Spoon](https://spoon.gforge.inria.fr/)
+to obtain what `tree-sitter` cannot give: resolved invocation targets, project-wide
+inheritance (`subtypes_in_project`) and every class declared per file, including
+nested ones. The layer is **opt-in** and additive: the mining JSON keeps exactly
+the same schema and the only new information travels under `spoon_context`.
+
+Requirements (only when the layer is enabled): **JDK 17+** and **Maven 3.9+**.
+
+```bash
+# Build the shaded jar once (writes tools/spoon/spoon-analyzer-1.0.0-shaded.jar)
+powershell -ExecutionPolicy Bypass -File java\spoon-analyzer\build.ps1
+
+# Mine with the layer enabled
+python find_map_tests_cases_from_repo.py --repos_file repos.json \
+  --tmp tmp/ --output mining/output/ --output_empty mining/empty/ \
+  --enable_spoon --spoon_mode enrich
+```
+
+Without `--enable_spoon` nothing changes (the layer is `off` by default). When
+Spoon fails (`timeout`, missing jar, JDK too old, corrupt repository) the mining
+continues with `tree-sitter` and the failure is recorded in
+`spoon_status.txt`; `find_map_test_cases()` still returns its usual 7-tuple.
+
+The JSON contract, the JDK/`complianceLevel` compatibility matrix and the
+operational recipes live in [`docs/_sections/05_spoon_layer.md`](docs/_sections/05_spoon_layer.md:1);
+the task plan is in [`plans/TAREA1_SPOON_PLAN_V2.md`](plans/TAREA1_SPOON_PLAN_V2.md:1).
+
+---
+
 ## Citation
 
 ```
